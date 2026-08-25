@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RA ELI — Reproductor V2</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101522;color:#fff;font-family:Arial,sans-serif;min-height:100vh}.app{max-width:520px;margin:auto;padding:22px}h1{margin:0 0 6px}.sub{opacity:.7;margin-bottom:20px}.card{background:#1b2230;border-radius:18px;padding:18px;margin-bottom:16px}button,label{border:0;border-radius:12px;padding:12px 16px;font-weight:700;cursor:pointer}.pick{display:inline-block;background:#fff;color:#111}input[type=file]{display:none}.controls{display:flex;gap:10px;align-items:center;margin-top:14px}#play{background:#7c5cff;color:#fff}#time{margin-left:auto;opacity:.8;font-variant-numeric:tabular-nums}input[type=range]{width:100%;margin-top:16px}textarea{width:100%;min-height:220px;border:0;border-radius:12px;padding:14px;font:16px/1.5 Arial;background:#0e131d;color:#fff;resize:vertical}#lyricsView{white-space:pre-wrap;line-height:1.7;margin-top:14px;opacity:.9}.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.status{margin-top:10px;opacity:.8;font-size:14px}.line{padding:4px 8px;border-radius:8px}.active{background:#7c5cff}.marked{opacity:.6}
+</style>
+</head>
+<body><main class="app">
+<h1>🎵 RA ELI — Reproductor V2</h1><div class="sub">Sincronización manual de letras</div>
+<section class="card">
+<label class="pick" for="audioFile">📂 Elegir canción</label>
+<input id="audioFile" type="file" accept="audio/*">
+<div id="name" style="margin-top:12px;opacity:.8">Ninguna canción seleccionada</div>
+<audio id="audio" preload="metadata"></audio>
+<div class="controls"><button id="play" disabled>▶️ Reproducir</button><span id="time">00:00 / 00:00</span></div>
+<input id="progress" type="range" min="0" max="0" value="0" disabled>
+</section>
+<section class="card">
+<h2>📝 Letra</h2>
+<textarea id="lyrics" placeholder="Escribe o pega aquí la letra, una línea por cada frase..."></textarea>
+<div class="row">
+<button id="syncStart">⏱️ Iniciar sincronización</button>
+<button id="markLine" disabled>📍 Marcar línea</button>
+<button id="finishSync" disabled>✅ Terminar</button>
+</div>
+<div id="status" class="status">Preparado.</div>
+<div id="lyricsView"></div>
+<button id="transcribeBtn" style="margin-top:10px">🧠 Crear letra automáticamente</button>
+<button id="earBtn" style="margin-top:10px">👂 Probar Oído RA ELI</button>
+<div id="transcribeStatus" style="margin-top:10px;opacity:.8"></div>
+<div id="earStatus" style="margin-top:10px;opacity:.8"></div>
+
+</section>
+</main>
+<script>
+const audio=document.getElementById('audio');
+const fileInput=document.getElementById('audioFile');
+const play=document.getElementById('play');
+const progress=document.getElementById('progress');
+const time=document.getElementById('time');
+const nameEl=document.getElementById('name');
+const lyrics=document.getElementById('lyrics');
+const lyricsView=document.getElementById('lyricsView');
+const syncStart=document.getElementById('syncStart');
+const markLine=document.getElementById('markLine');
+const finishSync=document.getElementById('finishSync');
+const status=document.getElementById('status');
+let objectUrl=null;
+let syncMode=false;
+let syncIndex=0;
+let syncData=[];
+let savedLyrics=[];
+
+function fmt(s){if(!Number.isFinite(s))return'00:00';const m=Math.floor(s/60),x=Math.floor(s%60);return String(m).padStart(2,'0')+':'+String(x).padStart(2,'0')}
+function getLines(){return lyrics.value.split(/\r?\n/).filter(x=>x.trim()!=='')}
+function renderLyrics(current=-1){
+  const lines=savedLyrics.length?savedLyrics.map(x=>x.text):getLines();
+  lyricsView.innerHTML=lines.map((line,i)=>`<div class="line ${i===current?'active':''}">${escapeHtml(line)}</div>`).join('');
+}
+function escapeHtml(s){return s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+
+fileInput.addEventListener('change',()=>{
+ const f=fileInput.files[0]; if(!f)return;
+ if(objectUrl)URL.revokeObjectURL(objectUrl);
+ objectUrl=URL.createObjectURL(f); audio.src=objectUrl;
+ nameEl.textContent=f.name; play.disabled=false; progress.disabled=false;
+ status.textContent='Canción cargada.';
+});
+play.addEventListener('click',async()=>{
+ if(audio.paused){try{await audio.play();play.textContent='⏸️ Pausar'}catch(e){status.textContent='No se pudo iniciar el audio.'}}
+ else{audio.pause();play.textContent='▶️ Reproducir'}
+});
+audio.addEventListener('loadedmetadata',()=>{progress.max=audio.duration||0;time.textContent=fmt(0)+' / '+fmt(audio.duration)});
+audio.addEventListener('timeupdate',()=>{progress.value=audio.currentTime;time.textContent=fmt(audio.currentTime)+' / '+fmt(audio.duration);if(!syncMode&&savedLyrics.length){let current=-1;for(let i=0;i<savedLyrics.length;i++){if(audio.currentTime>=savedLyrics[i].time)current=i}renderLyrics(current)}});
+progress.addEventListener('input',()=>audio.currentTime=Number(progress.value));
+audio.addEventListener('ended',()=>{play.textContent='▶️ Reproducir';if(!syncMode&&savedLyrics.length)renderLyrics(savedLyrics.length-1)});
+lyrics.addEventListener('input',()=>{if(!syncMode){savedLyrics=[];syncData=[];renderLyrics();status.textContent='Letra preparada.'}});
+
+syncStart.addEventListener('click',()=>{
+ const lines=getLines();
+ if(!audio.src){status.textContent='Primero elige una canción.';return}
+ if(!lines.length){status.textContent='Primero escribe la letra, una línea por frase.';return}
+ syncMode=true;syncIndex=0;syncData=[];savedLyrics=[];
+ markLine.disabled=false;finishSync.disabled=false;syncStart.disabled=true;
+ audio.pause();audio.currentTime=0;play.textContent='▶️ Reproducir';
+ renderLyrics(0);status.textContent='Sincronización iniciada. Pulsa ▶️ y luego 📍 en cada línea.';
+});
+markLine.addEventListener('click',()=>{
+ if(!syncMode)return;
+ const lines=getLines();
+ if(syncIndex>=lines.length){status.textContent='Ya se han marcado todas las líneas.';return}
+ syncData.push({text:lines[syncIndex],time:audio.currentTime});
+ renderMarked();
+ status.textContent=`Línea ${syncIndex+1}/${lines.length} marcada en ${fmt(audio.currentTime)}.`;
+ syncIndex++;
+ if(syncIndex>=lines.length){status.textContent+=' Pulsa ✅ Terminar.';markLine.disabled=true;}
+});
+function renderMarked(){
+ const lines=getLines();
+ lyricsView.innerHTML=lines.map((line,i)=>{
+  const m=syncData[i];
+  const cls=m?'marked':'';
+  return `<div class="line ${cls}">${i+1}. ${escapeHtml(line)}${m?' — '+fmt(m.time):''}</div>`;
+ }).join('');
+}
+finishSync.addEventListener('click',()=>{
+ if(!syncData.length){status.textContent='Todavía no hay líneas marcadas.';return}
+ savedLyrics=syncData.slice();syncMode=false;syncStart.disabled=false;markLine.disabled=true;finishSync.disabled=true;renderLyrics(0);
+ status.textContent=`Sincronización terminada: ${savedLyrics.length} líneas guardadas en esta sesión.`;
+});
+</script>
+
+<script type="module">
+import { pipeline } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2";
+const transcribeBtn=document.getElementById("transcribeBtn");
+const transcribeStatus=document.getElementById("transcribeStatus");
+let transcriber=null;
+transcribeBtn.addEventListener("click",async()=>{
+  const file=fileInput.files[0];
+  if(!file){transcribeStatus.textContent="Primero elige una canción.";return;}
+  try{
+    transcribeBtn.disabled=true;
+    transcribeStatus.textContent="Cargando motor de transcripción… la primera vez puede tardar.";
+    if(!transcriber){transcriber=await pipeline("automatic-speech-recognition","Xenova/whisper-tiny",{device:"webgpu"});}
+    transcribeStatus.textContent="Analizando Mama Chancla…";
+    const url=URL.createObjectURL(file);
+    const result=await transcriber(url,{language:"spanish",task:"transcribe",chunk_length_s:30,return_timestamps:true});
+    URL.revokeObjectURL(url);
+    const text=(result.text||"").trim();
+    lyrics.value=text;
+    lyricsView.textContent=text;
+    transcribeStatus.textContent=text?"✅ Letra creada automáticamente.":"⚠️ No se pudo reconocer voz en este audio.";
+  }catch(e){
+    console.error(e);
+    transcribeStatus.textContent="❌ No se pudo iniciar la transcripción en este dispositivo.";
+  }finally{transcribeBtn.disabled=false;}
+});
+</script>
+
+<script>
+const earBtn=document.getElementById("earBtn");
+const earStatus=document.getElementById("earStatus");
+const SpeechRecognition=window.SpeechRecognition||window.webkitSpeechRecognition;
+let earRecognition=null;
+if(!SpeechRecognition){earBtn.disabled=true;earStatus.textContent="⚠️ Este navegador no ofrece reconocimiento de voz.";}
+else{
+ earRecognition=new SpeechRecognition(); earRecognition.lang="es-ES"; earRecognition.continuous=true; earRecognition.interimResults=true;
+ earRecognition.onstart=()=>{earStatus.textContent="👂 Oído activo. Reproduce la canción y mira si reconoce palabras por el micrófono."; earBtn.textContent="⏹️ Parar Oído";};
+ earRecognition.onresult=(e)=>{let text="";for(let i=e.resultIndex;i<e.results.length;i++)text+=e.results[i][0].transcript+" ";earStatus.textContent="👂 Reconocido: "+text.trim();};
+ earRecognition.onerror=(e)=>{earStatus.textContent="❌ Oído: "+e.error;earBtn.textContent="👂 Probar Oído RA ELI";};
+ earRecognition.onend=()=>{earBtn.textContent="👂 Probar Oído RA ELI";};
+ earBtn.addEventListener("click",async()=>{
+  if(earBtn.textContent.includes("Parar")){earRecognition.stop();return;}
+  try{
+    earStatus.textContent="🎙️ Solicitando permiso para usar el micrófono…";
+    if(navigator.mediaDevices?.getUserMedia){
+      const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+      stream.getTracks().forEach(t=>t.stop());
+    }
+    earRecognition.start();
+  }catch(e){
+    const msg=e?.error||e?.name||e?.message||"error desconocido";
+    earStatus.textContent="❌ No se pudo iniciar el Oído: "+msg;
+    console.error("RA ELI Oído",e);
+  }
+ });
+}
+</script>
+</body></html>
